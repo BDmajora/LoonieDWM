@@ -1,0 +1,1264 @@
+diff --git a/drivers/directx/dxgkrnl/d3dkmt.c b/drivers/directx/dxgkrnl/d3dkmt.c
+index b5cb34f3f61..a0530019067 100644
+--- a/drivers/directx/dxgkrnl/d3dkmt.c
++++ b/drivers/directx/dxgkrnl/d3dkmt.c
+@@ -15150,16 +15150,16 @@ DxgkpDispatchBufferedIoctlWorker(
+             Packet = (const RXGK_LENDSOURCE_PACKET *)SystemBuffer;
+             if (Packet->Size != sizeof(*Packet) ||
+                 Packet->Version != RXGK_WDDM_PACKET_VERSION_1 ||
+-                (Packet->Action != RXGK_LENDSOURCE_LEND && Packet->Action != RXGK_LENDSOURCE_TAKE_BACK) ||
++                Packet->Action < RXGK_LENDSOURCE_LEND || Packet->Action > RXGK_LENDSOURCE_TAKE ||
+                 Packet->VidPnSourceId >= DXGKP_MAX_SOURCES ||
+                 (Packet->AdapterLuidLowPart == 0 && Packet->AdapterLuidHighPart == 0) ||
+                 Packet->Generation == 0 || Packet->Reserved != 0 ||
+-                (Packet->Device == 0) != (Packet->Action == RXGK_LENDSOURCE_TAKE_BACK))
++                (Packet->Device == 0) != (Packet->Action == RXGK_LENDSOURCE_TAKE_BACK || Packet->Action == RXGK_LENDSOURCE_TAKE))
+             {
+                 return STATUS_INVALID_PARAMETER;
+             }
+ 
+-            return DxgkpLendSource(Packet);
++            return Packet->Action == RXGK_LENDSOURCE_TAKE ? DxgkpTakeSource(Packet) : DxgkpLendSource(Packet);
+         }
+ 
+ #if (REACTOS_WDDM_TARGET_LEVEL >= 2000)
+diff --git a/modules/rostests/apitests/d3d12/CMakeLists.txt b/modules/rostests/apitests/d3d12/CMakeLists.txt
+index 48b2ce236a9..43d5216fe08 100644
+--- a/modules/rostests/apitests/d3d12/CMakeLists.txt
++++ b/modules/rostests/apitests/d3d12/CMakeLists.txt
+@@ -71,6 +71,7 @@ list(APPEND SOURCE
+     depth_rules.cpp
+     shared_shapes.cpp
+     hull_index.cpp
++    scanout_shader.cpp
+     sharedfence.cpp
+     sample_rate.cpp
+     indexed_resources.cpp
+diff --git a/modules/rostests/apitests/d3d12/testlist.c b/modules/rostests/apitests/d3d12/testlist.c
+index 3fbd5c77b2d..ad04db7833e 100644
+--- a/modules/rostests/apitests/d3d12/testlist.c
++++ b/modules/rostests/apitests/d3d12/testlist.c
+@@ -73,6 +73,7 @@ extern void func_rootstate(void);
+ extern void func_sampler(void);
+ extern void func_sampling(void);
+ extern void func_sampling_lod(void);
++extern void func_scanout_shader(void);
+ extern void func_shaderops(void);
+ extern void func_so_stages(void);
+ extern void func_so_declarations(void);
+@@ -186,6 +187,7 @@ const struct test winetest_testlist[] =
+     { "sampler", func_sampler },
+     { "sampling", func_sampling },
+     { "sampling_lod", func_sampling_lod },
++    { "scanout_shader", func_scanout_shader },
+     { "shaderops", func_shaderops },
+     { "so_stages", func_so_stages },
+     { "so_declarations", func_so_declarations },
+diff --git a/modules/rostests/apitests/d3d12/util.cpp b/modules/rostests/apitests/d3d12/util.cpp
+index d8c13c12bc4..7d60fdaec8d 100644
+--- a/modules/rostests/apitests/d3d12/util.cpp
++++ b/modules/rostests/apitests/d3d12/util.cpp
+@@ -312,7 +312,8 @@ BOOL d3d12_test_read_texel(struct d3d12_test_context *context, ID3D12Resource *r
+     d3d12_test_transition(context->list, resource, state, D3D12_RESOURCE_STATE_COPY_SOURCE);
+     dst.pResource = readback;
+     dst.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+-    dst.PlacedFootprint.Footprint.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
++    dst.PlacedFootprint.Footprint.Format = resource->GetDesc().Format == DXGI_FORMAT_B8G8R8A8_UNORM
++            ? DXGI_FORMAT_B8G8R8A8_UNORM : DXGI_FORMAT_R8G8B8A8_UNORM;
+     dst.PlacedFootprint.Footprint.Width = D3D12_TEST_SIZE;
+     dst.PlacedFootprint.Footprint.Height = D3D12_TEST_SIZE;
+     dst.PlacedFootprint.Footprint.Depth = 1;
+diff --git a/modules/rostests/apitests/user32/CMakeLists.txt b/modules/rostests/apitests/user32/CMakeLists.txt
+index a6922f2caab..30cfb91b350 100644
+--- a/modules/rostests/apitests/user32/CMakeLists.txt
++++ b/modules/rostests/apitests/user32/CMakeLists.txt
+@@ -261,6 +261,7 @@ list(APPEND SOURCE
+     ShortIconFile.c
+     ShowWindow.c
+     SwitchDesktopActivate.c
++    StaticEdge.c
+     SwitchToThisWindow.c
+     SystemMenu.c
+     SystemMenuDestroy.c
+diff --git a/modules/rostests/apitests/user32/testlist.c b/modules/rostests/apitests/user32/testlist.c
+index 3ab63c11391..38c93368901 100644
+--- a/modules/rostests/apitests/user32/testlist.c
++++ b/modules/rostests/apitests/user32/testlist.c
+@@ -269,6 +269,7 @@ extern void func_ShellWindowZOrder(void);
+ extern void func_ShortIconFile(void);
+ extern void func_ShowWindow(void);
+ extern void func_SwitchDesktopActivate(void);
++extern void func_StaticEdge(void);
+ extern void func_SwitchToThisWindow(void);
+ extern void func_SwissCapsLock(void);
+ extern void func_SystemParametersInfo(void);
+@@ -569,6 +570,7 @@ const struct test winetest_testlist[] =
+     { "ShortIconFile", func_ShortIconFile },
+     { "ShowWindow", func_ShowWindow },
+     { "SwitchDesktopActivate", func_SwitchDesktopActivate },
++    { "StaticEdge", func_StaticEdge },
+     { "SwitchToThisWindow", func_SwitchToThisWindow },
+     { "SystemMenu", func_SystemMenu },
+     { "SystemMenuDestroy", func_SystemMenuDestroy },
+diff --git a/sdk/include/libernt/rddm/rxgkioctl.h b/sdk/include/libernt/rddm/rxgkioctl.h
+index b7ff2959784..ff9e06ecbf3 100644
+--- a/sdk/include/libernt/rddm/rxgkioctl.h
++++ b/sdk/include/libernt/rddm/rxgkioctl.h
+@@ -126,6 +126,8 @@
+ #define RXGK_LENDSOURCE_PACKET_V1_SIZE           40U
+ #define RXGK_LENDSOURCE_LEND                     1U
+ #define RXGK_LENDSOURCE_TAKE_BACK                2U
++#define RXGK_LENDSOURCE_SHOW_GAMMA               3U
++#define RXGK_LENDSOURCE_TAKE                     4U
+ #if (REACTOS_WDDM_TARGET_LEVEL >= 2000)
+ #define RXGK_QUERYVIDPNEXCLUSIVEOWNERSHIP_PACKET_V1_SIZE 48U
+ #endif
+diff --git a/submodules/host-tests/dxgkrnl/t_affected_source.c b/submodules/host-tests/dxgkrnl/t_affected_source.c
+index a16666b906e..cee28e63e7e 100644
+--- a/submodules/host-tests/dxgkrnl/t_affected_source.c
++++ b/submodules/host-tests/dxgkrnl/t_affected_source.c
+@@ -33,6 +33,7 @@ BOOLEAN DxgkAcquireKmdCall(PDXGKRNL_ADAPTER a) { return TRUE; }
+ VOID DxgkReleaseKmdCall(PDXGKRNL_ADAPTER a) { }
+ BOOLEAN DxgkCapsCoreInterfaceVersionAtLeast(ULONG Version, ULONG Level) { return FALSE; }
+ VOID DxgkpLoadSourceGamma(PDXGKRNL_ADAPTER a, D3DDDI_VIDEO_PRESENT_SOURCE_ID Source, D3DKMDT_GAMMA_RAMP *Ramp) { }
++VOID DxgkGammaTimingsSet(PDXGKRNL_ADAPTER a, PDXGKP_VIDPN VidPn) { }
+ BOOLEAN DxgkPresentDeferVisibility(PDXGKRNL_ADAPTER a, D3DDDI_VIDEO_PRESENT_SOURCE_ID Source) { Pending |= SHOWN(Source); return TRUE; }
+ BOOLEAN DxgkpHasPrimaryScanout(PDXGKRNL_ADAPTER a) { return FALSE; }
+ VOID DxgkPresentModeCommitted(PDXGKRNL_ADAPTER a, D3DDDI_VIDEO_PRESENT_SOURCE_ID Source) { Committed |= SHOWN(Source); }
+diff --git a/submodules/host-tests/dxgkrnl/t_extended_outputs.c b/submodules/host-tests/dxgkrnl/t_extended_outputs.c
+index beef80d5aba..78b5ac68a96 100644
+--- a/submodules/host-tests/dxgkrnl/t_extended_outputs.c
++++ b/submodules/host-tests/dxgkrnl/t_extended_outputs.c
+@@ -65,6 +65,7 @@ BOOLEAN DxgkAcquireKmdCall(PDXGKRNL_ADAPTER a) { Calls++; return TRUE; }
+ VOID DxgkReleaseKmdCall(PDXGKRNL_ADAPTER a) { Calls--; }
+ BOOLEAN DxgkCapsCoreInterfaceVersionAtLeast(ULONG Version, ULONG Level) { return TRUE; }
+ VOID DxgkpLoadSourceGamma(PDXGKRNL_ADAPTER a, D3DDDI_VIDEO_PRESENT_SOURCE_ID Source, D3DKMDT_GAMMA_RAMP *Ramp) { }
++VOID DxgkGammaTimingsSet(PDXGKRNL_ADAPTER a, PDXGKP_VIDPN VidPn) { }
+ UINT DxgkChildIntegratedDisplayOrientation(const ULONG *Uids, const UINT *Orientations, ULONG Count, ULONG Uid) { return 0; }
+ BOOLEAN DxgkPresentDeferVisibility(PDXGKRNL_ADAPTER a, D3DDDI_VIDEO_PRESENT_SOURCE_ID Source) { return TRUE; }
+ BOOLEAN DxgkpHasPrimaryScanout(PDXGKRNL_ADAPTER a) { return DXGK_CB_FULL(a, DxgkDdiSetVidPnSourceAddress) != NULL; }
+diff --git a/submodules/host-tests/dxgkrnl/t_first_frame.c b/submodules/host-tests/dxgkrnl/t_first_frame.c
+index c52d57b0f5f..9cc254c5202 100755
+--- a/submodules/host-tests/dxgkrnl/t_first_frame.c
++++ b/submodules/host-tests/dxgkrnl/t_first_frame.c
+@@ -198,6 +198,7 @@ VOID DxgkEndKmdTransaction(PDXGKRNL_ADAPTER a)
+ 
+ BOOLEAN DxgkCapsCoreInterfaceVersionAtLeast(ULONG Version, ULONG Level) { return TRUE; }
+ VOID DxgkpLoadSourceGamma(PDXGKRNL_ADAPTER a, D3DDDI_VIDEO_PRESENT_SOURCE_ID Source, D3DKMDT_GAMMA_RAMP *Ramp) { }
++VOID DxgkGammaTimingsSet(PDXGKRNL_ADAPTER a, PDXGKP_VIDPN VidPn) { }
+ UINT DxgkChildIntegratedDisplayOrientation(const ULONG *Uids, const UINT *Orientations, ULONG Count, ULONG Uid) { return 0; }
+ BOOLEAN DxgkSyncHasPeriodicFences(VOID) { return FALSE; }
+ BOOLEAN DxgkMonitoredInterruptCoreEvaluatesFences(DXGK_INTERRUPT_TYPE Type) { return FALSE; }
+diff --git a/submodules/host-tests/dxgkrnl/t_flip_during_reset.c b/submodules/host-tests/dxgkrnl/t_flip_during_reset.c
+index 25898037da7..fac622c433b 100644
+--- a/submodules/host-tests/dxgkrnl/t_flip_during_reset.c
++++ b/submodules/host-tests/dxgkrnl/t_flip_during_reset.c
+@@ -165,6 +165,7 @@ BOOLEAN DxgkWaitOutKmdReset(PDXGKRNL_ADAPTER a, PDXGKRNL_DEVICE d)
+ 
+ BOOLEAN DxgkCapsCoreInterfaceVersionAtLeast(ULONG Version, ULONG Level) { return TRUE; }
+ VOID DxgkpLoadSourceGamma(PDXGKRNL_ADAPTER a, D3DDDI_VIDEO_PRESENT_SOURCE_ID Source, D3DKMDT_GAMMA_RAMP *Ramp) { }
++VOID DxgkGammaTimingsSet(PDXGKRNL_ADAPTER a, PDXGKP_VIDPN VidPn) { }
+ UINT DxgkChildIntegratedDisplayOrientation(const ULONG *Uids, const UINT *Orientations, ULONG Count, ULONG Uid) { return 0; }
+ BOOLEAN DxgkSyncHasPeriodicFences(VOID) { return FALSE; }
+ BOOLEAN DxgkMonitoredInterruptCoreEvaluatesFences(DXGK_INTERRUPT_TYPE Type) { return FALSE; }
+diff --git a/submodules/host-tests/dxgkrnl/t_flip_old_mode.c b/submodules/host-tests/dxgkrnl/t_flip_old_mode.c
+index 39473cfbaae..12283e12131 100644
+--- a/submodules/host-tests/dxgkrnl/t_flip_old_mode.c
++++ b/submodules/host-tests/dxgkrnl/t_flip_old_mode.c
+@@ -143,6 +143,7 @@ static PDXGKRNL_PRESENT_QUEUE Queue(ULONG Source)
+ BOOLEAN DxgkWaitOutKmdReset(PDXGKRNL_ADAPTER a, PDXGKRNL_DEVICE d) { return FALSE; }
+ BOOLEAN DxgkCapsCoreInterfaceVersionAtLeast(ULONG Version, ULONG Level) { return TRUE; }
+ VOID DxgkpLoadSourceGamma(PDXGKRNL_ADAPTER a, D3DDDI_VIDEO_PRESENT_SOURCE_ID Source, D3DKMDT_GAMMA_RAMP *Ramp) { }
++VOID DxgkGammaTimingsSet(PDXGKRNL_ADAPTER a, PDXGKP_VIDPN VidPn) { }
+ UINT DxgkChildIntegratedDisplayOrientation(const ULONG *Uids, const UINT *Orientations, ULONG Count, ULONG Uid) { return 0; }
+ VOID DxgkRequestCompositionRefresh(VOID) { }
+ BOOLEAN DxgkSyncHasPeriodicFences(VOID) { return FALSE; }
+diff --git a/submodules/host-tests/dxgkrnl/t_gamma_ramps.c b/submodules/host-tests/dxgkrnl/t_gamma_ramps.c
+index d84baf76952..58cf8e284b6 100644
+--- a/submodules/host-tests/dxgkrnl/t_gamma_ramps.c
++++ b/submodules/host-tests/dxgkrnl/t_gamma_ramps.c
+@@ -15,7 +15,9 @@ static DXGKRNL_MINIPORT_CONTEXT Miniport;
+ static DXGKRNL_DEVICE Devices[2];
+ static PDXGKRNL_DEVICE Owner;
+ static BOOLEAN OwnerExclusive;
++static PDXGKRNL_DEVICE Composed;
+ static ULONG Updates;
++static ULONG TargetUpdates[2];
+ static LONG Blocks, References;
+ static D3DDDI_GAMMARAMP_TYPE ShownType;
+ static USHORT ShownTable[768];
+@@ -38,6 +40,22 @@ DriverUpdatePath(IN_CONST_HANDLE Context, IN_CONST_PDXGKARG_UPDATEACTIVEVIDPNPRE
+     return STATUS_SUCCESS;
+ }
+ 
++static NTSTATUS APIENTRY
++DriverSetTargetGamma(IN_CONST_HANDLE Context, IN_CONST_PDXGKARG_SETTARGETGAMMA Args)
++{
++    HOST_CHECK(Args->TargetId == 5 || Args->TargetId == 6);
++    TargetUpdates[Args->TargetId - 5]++;
++    ShownType = Args->GammaRamp.Type;
++    memcpy(ShownTable, Args->GammaRamp.Data.pRaw, sizeof(ShownTable));
++    return STATUS_SUCCESS;
++}
++
++PDXGKRNL_DEVICE
++DxgkVidPnQueryGammaDevice(PDXGKRNL_ADAPTER a, D3DDDI_VIDEO_PRESENT_SOURCE_ID Source)
++{
++    return Source == 0 ? Composed : NULL;
++}
++
+ PDXGKRNL_DEVICE
+ DxgkVidPnQuerySourceOwner(PDXGKRNL_ADAPTER a, D3DDDI_VIDEO_PRESENT_SOURCE_ID Source, PBOOLEAN Exclusive)
+ {
+@@ -243,6 +261,30 @@ int main(void)
+     HOST_CHECK_MSG(Adjust(1, 0) == STATUS_INVALID_PARAMETER, "a shared source can't be adjusted");
+     HOST_CHECK(VidPn->Paths[0].GammaRamp.Data.pRaw == Adapter.SourceGammaBuffer[0]);
+ 
++    Composed = &Devices[1];
++    DxgkGammaOwnersChanged(&Adapter, 1);
++    HOST_CHECK_MSG(ShownTable[384] == 0x4C7F, "the owner's table comes before that of a composed game");
++    Owner = NULL;
++    DxgkGammaOwnersChanged(&Adapter, 1);
++    HOST_CHECK_MSG(ShownTable[384] == 7680, "a composed game's table is shown, not %x", ShownTable[384]);
++
++    Miniport.InitData.s.DxgkDdiSetTargetGamma = DriverSetTargetGamma;
++    VidPn->NumPaths = 2;
++    VidPn->Paths[1].VidPnSourceId = 0;
++    VidPn->Paths[0].VidPnTargetId = 5;
++    VidPn->Paths[1].VidPnTargetId = 6;
++    Before = Updates;
++    HOST_CHECK(SetTable(1, 70) == STATUS_SUCCESS);
++    HOST_CHECK_MSG(Updates == Before, "a driver with DxgkDdiSetTargetGamma gets no path update");
++    HOST_CHECK_MSG(TargetUpdates[0] == 1 && TargetUpdates[1] == 1, "%u and %u updates for two monitors of a source", TargetUpdates[0], TargetUpdates[1]);
++    HOST_CHECK_MSG(ShownTable[384] == 8960, "the target gets the table, not %x", ShownTable[384]);
++    ShownTable[384] = 0;
++    DxgkGammaTimingsSet(&Adapter, VidPn);
++    HOST_CHECK_MSG(TargetUpdates[0] == 2 && TargetUpdates[1] == 2 && ShownTable[384] == 8960, "new timings are followed by the ramp");
++    Composed = NULL;
++    DxgkGammaOwnersChanged(&Adapter, 1);
++    HOST_CHECK_MSG(ShownType == D3DDDI_GAMMARAMP_RGB256x3x16 && ShownTable[384] == NORMAL, "the desktop has the normal ramp again");
++
+     Devices[1].Destroying = 1;
+     HOST_CHECK_MSG(SetTable(1, 1) == STATUS_DEVICE_REMOVED, "a device that is going away keeps no table");
+     Owner = NULL;
+diff --git a/submodules/host-tests/dxgkrnl/t_lent_source.c b/submodules/host-tests/dxgkrnl/t_lent_source.c
+index 1364961b8e3..112a359e67c 100644
+--- a/submodules/host-tests/dxgkrnl/t_lent_source.c
++++ b/submodules/host-tests/dxgkrnl/t_lent_source.c
+@@ -28,6 +28,7 @@ NTSTATUS DxgkReferenceOwnedDeviceByHandle(D3DKMT_HANDLE Handle, PEPROCESS Proces
+ }
+ 
+ VOID DxgkDereferenceDevice(PDXGKRNL_DEVICE Device) { DeviceReferences--; }
++BOOLEAN DxgkReferenceDevice(PDXGKRNL_DEVICE Device) { DeviceReferences++; return TRUE; }
+ 
+ NTSTATUS DxgkReferenceAdapterByHandle(D3DKMT_HANDLE Handle, PEPROCESS Process, PDXGKRNL_ADAPTER *OutAdapter)
+ {
+@@ -47,6 +48,13 @@ KeWaitForSingleObject(PVOID Object, KWAIT_REASON Reason, KPROCESSOR_MODE Mode, B
+ 
+ LONG NTAPI KeReleaseMutex(PRKMUTEX Mutex, BOOLEAN Wait) { return 0; }
+ 
++NTSTATUS DxgkpCaptureUserBuffer(CONST VOID *Source, SIZE_T Length, KPROCESSOR_MODE Mode, ULONG Tag, PVOID *Captured)
++{
++    *Captured = malloc(Length);
++    memcpy(*Captured, Source, Length);
++    return STATUS_SUCCESS;
++}
++
+ static NTSTATUS Lend(D3DKMT_HANDLE Device, ULONG Source, ULONGLONG Claim)
+ {
+     RXGK_LENDSOURCE_PACKET Packet = {sizeof(Packet), RXGK_WDDM_PACKET_VERSION_1};
+@@ -60,6 +68,27 @@ static NTSTATUS Lend(D3DKMT_HANDLE Device, ULONG Source, ULONGLONG Claim)
+     return DxgkpLendSource(&Packet);
+ }
+ 
++static NTSTATUS Take(ULONGLONG Claim)
++{
++    RXGK_LENDSOURCE_PACKET Packet = {sizeof(Packet), RXGK_WDDM_PACKET_VERSION_1, RXGK_LENDSOURCE_TAKE, 0,
++                                     Adapter.AdapterLuid.LowPart, Adapter.AdapterLuid.HighPart, Claim, 0};
++
++    return DxgkpTakeSource(&Packet);
++}
++
++static ULONG GammaChanges;
++VOID DxgkGammaOwnersChanged(PDXGKRNL_ADAPTER a, ULONG Sources) { HOST_CHECK(a == &Adapter); GammaChanges |= Sources; }
++BOOLEAN DxgkPresentLockScanouts(PDXGKRNL_ADAPTER a) { return FALSE; }
++VOID DxgkDisplayQueueRepaint(PDXGKRNL_ADAPTER a) { }
++
++static NTSTATUS ShowGamma(D3DKMT_HANDLE Device, ULONGLONG Claim)
++{
++    RXGK_LENDSOURCE_PACKET Packet = {sizeof(Packet), RXGK_WDDM_PACKET_VERSION_1, RXGK_LENDSOURCE_SHOW_GAMMA, 0,
++                                     Adapter.AdapterLuid.LowPart, Adapter.AdapterLuid.HighPart, Claim, Device};
++
++    return DxgkpLendSource(&Packet);
++}
++
+ static NTSTATUS Flip(PDXGKRNL_DEVICE Device)
+ {
+     BOOLEAN Program;
+@@ -105,6 +134,70 @@ static NTSTATUS Apply(PDXGKRNL_DEVICE Device, D3DKMT_VIDPNSOURCEOWNER_TYPE Type)
+     return DxgkpApplySourceOwnerOperation(State->Owners, Device, 0, Type, 0);
+ }
+ 
++static NTSTATUS Own(PDXGKRNL_DEVICE Device, D3DKMT_VIDPNSOURCEOWNER_TYPE Type)
++{
++    D3DDDI_VIDEO_PRESENT_SOURCE_ID Source = 0;
++    D3DKMT_SETVIDPNSOURCEOWNER Args = {Device->Handle, &Type, &Source, 1};
++
++    return DxgkSetVidPnSourceOwner(&Args);
++}
++
++#define SHARED      D3DKMT_VIDPNSOURCEOWNER_SHARED
++#define EXCLUSIVE   D3DKMT_VIDPNSOURCEOWNER_EXCLUSIVE
++#define EMULATED    D3DKMT_VIDPNSOURCEOWNER_EMULATED
++#define UNOWNED     D3DKMT_VIDPNSOURCEOWNER_UNOWNED
++#define IN_USE      STATUS_GRAPHICS_VIDPN_SOURCE_IN_USE
++#define INVALID     STATUS_INVALID_PARAMETER
++
++/* What Windows 11 answers while the compositor shows the source; the last column is A asking after B gave back */
++static const struct
++{
++    D3DKMT_VIDPNSOURCEOWNER_TYPE First, Second;
++    BOOLEAN Other;
++    NTSTATUS FirstStatus, SecondStatus, Last;
++} Composed[] =
++{
++    { SHARED, SHARED, FALSE, IN_USE, IN_USE, 0 },
++    { SHARED, SHARED, TRUE, IN_USE, IN_USE, 0 },
++    { SHARED, EXCLUSIVE, FALSE, IN_USE, 0, 0 },
++    { SHARED, EXCLUSIVE, TRUE, IN_USE, 0, 0 },
++    { SHARED, EMULATED, FALSE, IN_USE, 0, INVALID },
++    { SHARED, EMULATED, TRUE, IN_USE, 0, 0 },
++    { EXCLUSIVE, SHARED, FALSE, 0, INVALID, 0 },
++    { EXCLUSIVE, SHARED, TRUE, 0, IN_USE, 0 },
++    { EXCLUSIVE, EXCLUSIVE, FALSE, 0, 0, 0 },
++    { EXCLUSIVE, EXCLUSIVE, TRUE, 0, IN_USE, 0 },
++    { EXCLUSIVE, EMULATED, FALSE, 0, INVALID, 0 },
++    { EXCLUSIVE, EMULATED, TRUE, 0, IN_USE, 0 },
++    { EMULATED, SHARED, FALSE, 0, IN_USE, INVALID },
++    { EMULATED, SHARED, TRUE, 0, IN_USE, INVALID },
++    { EMULATED, EXCLUSIVE, FALSE, 0, INVALID, INVALID },
++    { EMULATED, EXCLUSIVE, TRUE, 0, IN_USE, INVALID },
++    { EMULATED, EMULATED, FALSE, 0, 0, INVALID },
++    { EMULATED, EMULATED, TRUE, 0, IN_USE, INVALID },
++};
++
++static VOID TestComposedOwners(VOID)
++{
++    NTSTATUS First, Second, Last;
++    ULONG i;
++
++    for (i = 0; i < RTL_NUMBER_OF(Composed); i++)
++    {
++        First = Own(&Game, Composed[i].First);
++        Second = Own(Composed[i].Other ? &Rival : &Game, Composed[i].Second);
++        HOST_CHECK(Own(&Rival, UNOWNED) == STATUS_SUCCESS);
++        Last = Own(&Game, EXCLUSIVE);
++        HOST_CHECK_MSG(First == Composed[i].FirstStatus && Second == Composed[i].SecondStatus && Last == Composed[i].Last,
++                       "A as %d, %s as %d: 0x%08X, 0x%08X, A 0x%08X; expected 0x%08X, 0x%08X, A 0x%08X", Composed[i].First,
++                       Composed[i].Other ? "B" : "A", Composed[i].Second, First, Second, Last, Composed[i].FirstStatus,
++                       Composed[i].SecondStatus, Composed[i].Last);
++        DxgkVidPnCleanupDeviceOwners(&Game);
++        DxgkVidPnCleanupDeviceOwners(&Rival);
++        HOST_CHECK(IsListEmpty(&g_SourceOwnerAdapterList));
++    }
++}
++
+ int main(void)
+ {
+     PDXGKP_SOURCE_OWNER_ADAPTER_STATE State;
+@@ -114,6 +207,8 @@ int main(void)
+     Adapter.State = DxgkAdapterStateStarted;
+     Adapter.NumberOfVideoPresentSources = 2;
+     Adapter.VidPnCommitted = TRUE;
++    Adapter.ClientVidPnSet = TRUE;
++    Adapter.VidPn = calloc(1, sizeof(DXGKP_VIDPN));
+     Game.Adapter = Rival.Adapter = &Adapter;
+     Game.Handle = 1;
+     Rival.Handle = 2;
+@@ -172,5 +267,56 @@ int main(void)
+     HOST_CHECK(Apply(&Game, D3DKMT_VIDPNSOURCEOWNER_UNOWNED) == STATUS_SUCCESS);
+     ExReleaseFastMutex(&g_SourceOwnerMutex);
+     FREE("after full screen");
++
++    HOST_CHECK(ShowGamma(1, CLAIM + 1) == STATUS_NOT_FOUND);
++    HOST_CHECK(GammaChanges == 0 && DxgkVidPnQueryGammaDevice(&Adapter, 0) == NULL);
++    Hdr = TRUE;
++    HOST_CHECK_MSG(ShowGamma(1, CLAIM) == STATUS_SUCCESS, "HDR refuses the gamma of a composed game");
++    Hdr = FALSE;
++    HOST_CHECK(GammaChanges == 1 && DxgkVidPnQueryGammaDevice(&Adapter, 0) == &Game);
++    FREE("a composed game with a gamma");
++    HOST_CHECK(Lend(1, 0, CLAIM) == STATUS_SUCCESS);
++    HOST_CHECK(Lend(0, 0, CLAIM) == STATUS_SUCCESS);
++    HOST_CHECK_MSG(DxgkVidPnQueryGammaDevice(&Adapter, 0) == &Game, "the end of a loan takes the gamma away");
++    HOST_CHECK(ShowGamma(2, CLAIM) == STATUS_SUCCESS);
++    HOST_CHECK(DxgkVidPnQueryGammaDevice(&Adapter, 0) == &Rival);
++    GammaChanges = 0;
++    DxgkVidPnCleanupDeviceOwners(&Game);
++    HOST_CHECK_MSG(DxgkVidPnQueryGammaDevice(&Adapter, 0) == &Rival, "a game that went away takes the gamma of the next one with it");
++    DxgkVidPnCleanupDeviceOwners(&Rival);
++    HOST_CHECK(GammaChanges == 1 && DxgkVidPnQueryGammaDevice(&Adapter, 0) == NULL);
++    HOST_CHECK(IsListEmpty(&g_SourceOwnerAdapterList));
++
++    HOST_CHECK_MSG((Status = Own(&Game, D3DKMT_VIDPNSOURCEOWNER_SHARED)) == STATUS_GRAPHICS_VIDPN_SOURCE_IN_USE,
++                   "sharing the compositor's source returned 0x%08X", Status);
++    HOST_CHECK(IsListEmpty(&g_SourceOwnerAdapterList));
++    HOST_CHECK(Lend(1, 0, CLAIM) == STATUS_SUCCESS);
++    HOST_CHECK(Own(&Game, D3DKMT_VIDPNSOURCEOWNER_SHARED) == STATUS_GRAPHICS_VIDPN_SOURCE_IN_USE);
++    LENT("a refused owner");
++    HOST_CHECK(Lend(0, 0, CLAIM) == STATUS_SUCCESS);
++    HOST_CHECK(Own(&Game, D3DKMT_VIDPNSOURCEOWNER_EMULATED) == STATUS_SUCCESS);
++    HOST_CHECK(Own(&Game, D3DKMT_VIDPNSOURCEOWNER_SHARED) == STATUS_GRAPHICS_VIDPN_SOURCE_IN_USE);
++    HOST_CHECK(Own(&Game, D3DKMT_VIDPNSOURCEOWNER_UNOWNED) == STATUS_SUCCESS);
++    HOST_CHECK(Own(&Game, D3DKMT_VIDPNSOURCEOWNER_EXCLUSIVE) == STATUS_SUCCESS);
++    HOST_CHECK(Own(&Game, D3DKMT_VIDPNSOURCEOWNER_SHARED) == STATUS_INVALID_PARAMETER);
++    HOST_CHECK(Own(&Game, D3DKMT_VIDPNSOURCEOWNER_UNOWNED) == STATUS_SUCCESS);
++    HOST_CHECK(Take(CLAIM) == STATUS_NOT_FOUND);
++    HOST_CHECK(Lend(1, 0, CLAIM) == STATUS_SUCCESS);
++    HOST_CHECK_MSG(Take(CLAIM) == STATUS_NOT_FOUND, "a loan ends by taking it back");
++    LENT("a loan that nobody took");
++    HOST_CHECK(Lend(0, 0, CLAIM) == STATUS_SUCCESS);
++    HOST_CHECK(Own(&Game, D3DKMT_VIDPNSOURCEOWNER_EXCLUSIVE) == STATUS_SUCCESS);
++    HOST_CHECK(Take(CLAIM + 1) == STATUS_NOT_FOUND);
++    HOST_CHECK(DxgkVidPnSourceExclusivelyOwned(NULL, D3DDDI_ID_ALL));
++    GammaChanges = 0;
++    HOST_CHECK_MSG(Take(CLAIM) == STATUS_SUCCESS, "a full-screen game keeps the display of another desktop");
++    HOST_CHECK(GammaChanges == 1);
++    FREE("a source taken from a game");
++    HOST_CHECK(IsListEmpty(&g_SourceOwnerAdapterList));
++    HOST_CHECK(Take(CLAIM) == STATUS_NOT_FOUND);
++    TestComposedOwners();
++    RemoveEntryList(&Compositor.Entry);
++    HOST_CHECK_MSG(Own(&Game, D3DKMT_VIDPNSOURCEOWNER_SHARED) == STATUS_SUCCESS, "a source without the compositor can't be shared");
++    HOST_CHECK(Own(&Game, D3DKMT_VIDPNSOURCEOWNER_UNOWNED) == STATUS_SUCCESS);
+     return HOST_CHECK_DONE();
+ }
+diff --git a/submodules/host-tests/wined3d/fullscreen-transition-test.py b/submodules/host-tests/wined3d/fullscreen-transition-test.py
+index 880b7059944..95b3b19e1f4 100644
+--- a/submodules/host-tests/wined3d/fullscreen-transition-test.py
++++ b/submodules/host-tests/wined3d/fullscreen-transition-test.py
+@@ -35,7 +35,7 @@ struct IDXGIOutput {
+ struct Chain {
+     struct { int Flags,Width,Height,Format; } desc;
+     struct { BOOL Windowed; int RefreshRate; } fullscreen_desc;
+-    bool fullscreen_mode,fullscreen_focused;
++    bool fullscreen_mode,fullscreen_focused,exclusive_lost;
+     HWND window;
+     RECT windowed_rect;
+     HRESULT ChangeMode(IDXGIOutput *,DXGI_MODE_DESC) {
+diff --git a/subsystems/win/win32k/CMakeLists.txt b/subsystems/win/win32k/CMakeLists.txt
+index 22497ad6b0b..901fe551a0c 100644
+--- a/subsystems/win/win32k/CMakeLists.txt
++++ b/subsystems/win/win32k/CMakeLists.txt
+@@ -113,6 +113,7 @@ list(APPEND SOURCE
+     user/ntuser/accelerator.c
+     user/ntuser/callback.c
+     user/ntuser/callproc.c
++    user/ntuser/capture.c
+     user/ntuser/caret.c
+     user/ntuser/access.c
+     user/ntuser/class.c
+@@ -122,6 +123,10 @@ list(APPEND SOURCE
+     user/ntuser/coremsg.c
+     user/ntuser/csr.c
+     user/ntuser/composition.c
++    user/ntuser/frameclock.c
++    user/ntuser/iconic.c
++    user/ntuser/magnify.c
++    user/ntuser/thumbnail.c
+     user/ntuser/dcomposition.c
+     user/ntuser/cursoricon.c
+     user/ntuser/dde.c
+diff --git a/subsystems/win/win32k/include/ntuser.h b/subsystems/win/win32k/include/ntuser.h
+index 44a9f3374be..5dd971ae503 100644
+--- a/subsystems/win/win32k/include/ntuser.h
++++ b/subsystems/win/win32k/include/ntuser.h
+@@ -4014,6 +4014,11 @@ NtUserYieldTask(VOID);
+ #define ONEPARAM_ROUTINE_DWMCHROME                 0xfffe0024
+ #define ONEPARAM_ROUTINE_DWMSTRETCHEDOUTPUT        0xfffe0026
+ #define ONEPARAM_ROUTINE_DWMDIRECTOUTPUT           0xfffe0027
++#define ONEPARAM_ROUTINE_DWMTHUMBNAIL              0xfffe0028
++#define ONEPARAM_ROUTINE_DWMICONIC                 0xfffe0029
++#define ONEPARAM_ROUTINE_DWMCOLORIZATION           0xfffe002a
++#define ONEPARAM_ROUTINE_DWMMAGNIFY                0xfffe002b
++#define ONEPARAM_ROUTINE_DWMPROTECTED              0xfffe002c
+ #define ONEPARAM_ROUTINE_ISJOBUILIMITED            0xfffe001a
+ #define ONEPARAM_ROUTINE_ROS_USEDEFAULTSYSCOLORS    0xfffe001d
+ #define ONEPARAM_ROUTINE_ROS_GETDESKTOPWINDOW     0xfffe001e
+diff --git a/subsystems/win/win32k/user/ntuser/desktop.c b/subsystems/win/win32k/user/ntuser/desktop.c
+index 03cbf67b2a3..303a6e94679 100644
+--- a/subsystems/win/win32k/user/ntuser/desktop.c
++++ b/subsystems/win/win32k/user/ntuser/desktop.c
+@@ -1341,6 +1341,16 @@ IntGetActiveDesktop(VOID)
+     return gpdeskInputDesktop;
+ }
+ 
++/* Another desktop, such as the secure one, is shown instead of the desktop of this thread */
++BOOL
++IntIsDesktopHidden(VOID)
++{
++    PTHREADINFO pti = PsGetCurrentThreadWin32Thread();
++    PDESKTOP Shown = ReadPointerAcquire((PVOID *)&gpdeskInputDesktop);
++
++    return pti != NULL && pti->rpdesk != NULL && Shown != NULL && pti->rpdesk != Shown && !IntCompositionIsDwm();
++}
++
+ /*
+  * Returns or creates a handle to the desktop object
+  */
+@@ -3673,7 +3683,9 @@ NtUserSwitchDesktop(HDESK hdesk)
+     NTSTATUS Status;
+     BOOL bRedrawDesktop;
+     BOOL Ret = FALSE;
++    DWM_TAKEN_OUTPUTS Outputs;
+ 
++    Outputs.Count = 0;
+     UserEnterExclusive();
+     TRACE("Enter NtUserSwitchDesktop(0x%p)\n", hdesk);
+ 
+@@ -3753,6 +3765,7 @@ NtUserSwitchDesktop(HDESK hdesk)
+     if (!gpmdev)
+         co_IntGraphicsCheck(TRUE);
+     DceUpdateDesktopVisRgns();
++    IntCompositionDesktopSwitched(&Outputs);
+ 
+     // TODO: Request hard-error popups to be respawned to the new desktop.
+ 
+@@ -3771,6 +3784,7 @@ NtUserSwitchDesktop(HDESK hdesk)
+ Exit:
+     TRACE("Leave NtUserSwitchDesktop, ret=%i\n", Ret);
+     UserLeave();
++    IntCompositionTakeOutputs(&Outputs);
+     return Ret;
+ }
+ 
+diff --git a/subsystems/win/win32k/user/ntuser/desktop.h b/subsystems/win/win32k/user/ntuser/desktop.h
+index 4b0741ad6f3..1d09d6990b0 100644
+--- a/subsystems/win/win32k/user/ntuser/desktop.h
++++ b/subsystems/win/win32k/user/ntuser/desktop.h
+@@ -136,6 +136,9 @@ IntSetFocusMessageQueue(PUSER_MESSAGE_QUEUE NewQueue);
+ PDESKTOP FASTCALL
+ IntGetActiveDesktop(VOID);
+ 
++BOOL
++IntIsDesktopHidden(VOID);
++
+ NTSTATUS FASTCALL
+ co_IntShowDesktop(PDESKTOP Desktop, ULONG Width, ULONG Height, BOOL Redraw);
+ 
+diff --git a/subsystems/win/win32k/user/ntuser/event.c b/subsystems/win/win32k/user/ntuser/event.c
+index 3a903af2ad6..15edf298456 100644
+--- a/subsystems/win/win32k/user/ntuser/event.c
++++ b/subsystems/win/win32k/user/ntuser/event.c
+@@ -183,6 +183,7 @@ IntNotifyWinEvent(
+    PTHREADINFO pti, ptiCurrent;
+    USER_REFERENCE_ENTRY Ref;
+    DWORD idEventThread;
++   BOOL AllDesktops;
+ 
+    TRACE("IntNotifyWinEvent GlobalEvents = %p pWnd %p\n", GlobalEvents, pWnd);
+ 
+@@ -206,6 +207,9 @@ IntNotifyWinEvent(
+      pEH = CONTAINING_RECORD(ListEntry, EVENTHOOK, Chain);
+      ListEntry = ListEntry->Flink;
+ 
++     /* The hooks of the hidden desktop hear of the switch as well as those of the shown one */
++     AllDesktops = Event == EVENT_SYSTEM_DESKTOPSWITCH && !(pEH->Flags & WINEVENT_INCONTEXT);
++
+      // Must be inside the event window.
+      if ( Event >= pEH->eventMin && Event <= pEH->eventMax )
+      {
+@@ -215,7 +219,7 @@ IntNotifyWinEvent(
+                (pEH->Flags & WINEVENT_SKIPOWNPROCESS && pEH->head.pti->ppi == pti->ppi) ||
+                (pEH->idThread && pEH->idThread != PtrToUint(pti->pEThread->Cid.UniqueThread)) ||
+                (pEH->Flags & WINEVENT_SKIPOWNTHREAD && pEH->head.pti == pti) ||
+-                pEH->head.pti->rpdesk != ptiCurrent->rpdesk ) ) // Same as hooks.
++                (pEH->head.pti->rpdesk != ptiCurrent->rpdesk && !AllDesktops) ) ) // Same as hooks.
+         {
+            UserRefObjectCo(pEH, &Ref);
+            if (pEH->Flags & WINEVENT_INCONTEXT)
+diff --git a/subsystems/win/win32k/user/ntuser/focus.c b/subsystems/win/win32k/user/ntuser/focus.c
+index f27eaef3f3f..3a5451ee8a1 100644
+--- a/subsystems/win/win32k/user/ntuser/focus.c
++++ b/subsystems/win/win32k/user/ntuser/focus.c
+@@ -83,9 +83,18 @@ IntSetInputDesktopForeground(
+    _In_ PDESKTOP pdesk)
+ {
+    PUSER_MESSAGE_QUEUE Queue = pdesk->ActiveMessageQueue;
+-   PWND Wnd = NULL;
++   PWND Wnd = NULL, WndPrev = gpqForeground ? gpqForeground->spwndActive : NULL;
+    MSG Msg;
+ 
++   if (WndPrev && Queue != gpqForeground)
++   {
++      Msg.message = WM_ASYNC_SETACTIVEWINDOW;
++      Msg.hwnd = UserHMGetHandle(WndPrev);
++      Msg.wParam = (WPARAM)WndPrev;
++      Msg.lParam = 0;
++      Msg.time = 0;
++      MsqPostMessage(WndPrev->head.pti, &Msg, FALSE, QS_EVENT, POSTEVENT_DAW, 0);
++   }
+    gpqForeground = Queue;
+    if (Queue)
+    {
+@@ -94,7 +103,8 @@ IntSetInputDesktopForeground(
+          Wnd = NULL;
+    }
+    IntSetForegroundThread(Wnd ? Wnd->head.pti : NULL);
+-   if (!Wnd || Queue->spwndActive)
++   /* An active window may still have its deactivation of the switch away in the queue */
++   if (!Wnd)
+       return;
+ 
+    Msg.message = WM_ASYNC_SETACTIVEWINDOW;
+diff --git a/subsystems/win/win32k/user/ntuser/keyboard.c b/subsystems/win/win32k/user/ntuser/keyboard.c
+index e7a5f3445cd..82b2969418d 100644
+--- a/subsystems/win/win32k/user/ntuser/keyboard.c
++++ b/subsystems/win/win32k/user/ntuser/keyboard.c
+@@ -860,7 +860,8 @@ static VOID
+ SnapWindow(HWND hWnd)
+ {
+     HBITMAP hbm = NULL, hbmOld;
+-    HDC hdc = NULL, hdcMem;
++    HDC hdc = NULL, hdcMem, hdcPicture = NULL;
++    PREGION prgnProtected = NULL;
+     SETCLIPBDATA scd;
+     INT x = 0, y = 0, cx = 0, cy = 0;
+     PWND pWnd = NULL;
+@@ -935,7 +936,26 @@ SnapWindow(HWND hWnd)
+     }
+ 
+     hbmOld = NtGdiSelectBitmap(hdcMem, hbm);
+-    NtGdiBitBlt(hdcMem, 0, 0, cx, cy, hdc, x, y, SRCCOPY | CAPTUREBLT, CLR_INVALID, 0);
++    if (bFullScreen)
++        hdcPicture = UserCaptureScreen(hdc, x, y, cx, cy, &prgnProtected);
++    if (pWnd && IntGetWindowDisplayAffinity(UserGetAncestor(pWnd, GA_ROOT)) != WDA_NONE)
++        NtGdiPatBlt(hdcMem, 0, 0, cx, cy, BLACKNESS);
++    else
++        NtGdiBitBlt(hdcMem, 0, 0, cx, cy, hdcPicture ? hdcPicture : hdc, x, y, SRCCOPY | CAPTUREBLT, CLR_INVALID, 0);
++    if (hdcPicture)
++        UserCaptureEnd(hdcPicture);
++    if (prgnProtected)
++    {
++        ULONG Index;
++
++        for (Index = 0; Index < prgnProtected->rdh.nCount; ++Index)
++        {
++            const RECTL *Part = &prgnProtected->Buffer[Index];
++
++            NtGdiPatBlt(hdcMem, Part->left - x, Part->top - y, Part->right - Part->left, Part->bottom - Part->top, BLACKNESS);
++        }
++        REGION_Delete(prgnProtected);
++    }
+     NtGdiSelectBitmap(hdcMem, hbmOld);
+     IntGdiDeleteDC(hdcMem, FALSE);
+ 
+diff --git a/subsystems/win/win32k/user/ntuser/message.c b/subsystems/win/win32k/user/ntuser/message.c
+index ffdee6669c8..54cd4d3a11c 100644
+--- a/subsystems/win/win32k/user/ntuser/message.c
++++ b/subsystems/win/win32k/user/ntuser/message.c
+@@ -3143,6 +3143,18 @@ IntUipiFindFilter(PPROCESSINFO ppi, HWND hwnd, UINT Msg)
+     return NULL;
+ }
+ 
++/* Whether the calling process may change a window: its integrity level must not be below that of the owner */
++BOOL FASTCALL
++IntUipiCanModify(PWND Window)
++{
++    PPROCESSINFO ppi = gptiCurrent ? gptiCurrent->ppi : NULL;
++
++    ASSERT(UserIsEntered());
++    ASSERT(Window != NULL);
++    return !ppi || ppi == Window->head.pti->ppi || Window->fnid == FNID_DESKTOP ||
++           IntGetProcessIntegrity(ppi->peProcess) >= IntUipiGetTargetIntegrity(Window->head.pti->ppi, Window);
++}
++
+ BOOL FASTCALL
+ IntUipiIsAllowed(PPROCESSINFO ppiSender, PPROCESSINFO ppiTarget, PWND Window, UINT Msg)
+ {
+diff --git a/subsystems/win/win32k/user/ntuser/nonclient.c b/subsystems/win/win32k/user/ntuser/nonclient.c
+index e665c91e75c..1cf077bca15 100644
+--- a/subsystems/win/win32k/user/ntuser/nonclient.c
++++ b/subsystems/win/win32k/user/ntuser/nonclient.c
+@@ -1541,17 +1541,8 @@ LRESULT NC_HandleNCCalcSize( PWND Wnd, WPARAM wparam, RECTL *Rect, BOOL Suspende
+ 
+    if (!(Wnd->style & WS_MINIMIZE))
+    {
+-      if (UserHasWindowEdge(Wnd->style, Wnd->ExStyle))
+-      {
+-         UserGetWindowBorders(Wnd, Wnd->style, Wnd->ExStyle, &WindowBorders, FALSE);
+-         RECTL_vInflateRect(Rect, -WindowBorders.cx, -WindowBorders.cy);
+-      }
+-      else if ((Wnd->ExStyle & WS_EX_STATICEDGE) || (Wnd->style & WS_BORDER))
+-      {
+-         RECTL_vInflateRect(Rect,
+-                            -UserGetWindowSystemMetrics(Wnd, SM_CXBORDER),
+-                            -UserGetWindowSystemMetrics(Wnd, SM_CYBORDER));
+-      }
++      UserGetWindowBorders(Wnd, Wnd->style, Wnd->ExStyle, &WindowBorders, FALSE);
++      RECTL_vInflateRect(Rect, -WindowBorders.cx, -WindowBorders.cy);
+ 
+       if ((Wnd->style & WS_CAPTION) == WS_CAPTION)
+       {
+diff --git a/subsystems/win/win32k/user/ntuser/ntuser.c b/subsystems/win/win32k/user/ntuser/ntuser.c
+index 4cf826de3e6..6f351e42bae 100644
+--- a/subsystems/win/win32k/user/ntuser/ntuser.c
++++ b/subsystems/win/win32k/user/ntuser/ntuser.c
+@@ -36,7 +36,7 @@ ATOM AtomSnapPlace;
+ ATOM AtomDwmDarkMode;
+ ATOM AtomDwmSystemBackdropType;
+ ATOM AtomDwmUxthemeBackdropType;
+-ATOM AtomDwmMicaEffect;
++ATOM AtomDwmClientAlpha;
+ ATOM AtomDwmBackdropOpacity;
+ ATOM AtomDwmBackdropColor;
+ ATOM AtomDwmBackdropColorization;
+@@ -54,6 +54,10 @@ ATOM AtomDwmCaptionMaximize;
+ ATOM AtomDwmCaptionMinimize;
+ ATOM AtomDwmCaptionRow;
+ ATOM AtomDwmCaptionState;
++ATOM AtomDwmForceIconic;
++ATOM AtomDwmHasIconicBitmap;
++ATOM AtomDwmExcludedFromPeek;
++ATOM AtomDwmTransitionsDisabled;
+ ATOM AtomDwmSheetOfGlass;
+ ATOM AtomDwmCornerRadius;
+ ATOM AtomDwmBackdropGlass;
+@@ -157,7 +161,7 @@ static const PCWSTR PrivatePropertyNames[] =
+     L"LiberNT.Dwm.BorderColor",
+     L"LiberNT.Dwm.CaptionColor",
+     L"LiberNT.Dwm.TextColor",
+-    L"LiberNT.Dwm.MicaEffect",
++    L"LiberNT.Dwm.ClientAlpha",
+     DWM_PROP_SYSTEM_BACKDROP_TYPE,
+     DWM_PROP_UXTHEME_BACKDROP_TYPE,
+     DWM_PROP_BACKDROP_OPACITY,
+@@ -267,7 +271,7 @@ InitUserAtoms(VOID)
+     AtomDwmDarkMode = IntAddUserPropertyAtom(L"LiberNT.Dwm.ImmersiveDarkMode");
+     AtomDwmSystemBackdropType = IntAddUserPropertyAtom(DWM_PROP_SYSTEM_BACKDROP_TYPE);
+     AtomDwmUxthemeBackdropType = IntAddUserPropertyAtom(DWM_PROP_UXTHEME_BACKDROP_TYPE);
+-    AtomDwmMicaEffect = IntAddUserPropertyAtom(DWM_PROP_MICA_EFFECT);
++    AtomDwmClientAlpha = IntAddUserPropertyAtom(DWM_PROP_CLIENT_ALPHA);
+     AtomDwmBackdropOpacity = IntAddUserPropertyAtom(DWM_PROP_BACKDROP_OPACITY);
+     AtomDwmBackdropColor = IntAddUserPropertyAtom(DWM_PROP_BACKDROP_COLOR);
+     AtomDwmBackdropColorization = IntAddUserPropertyAtom(
+@@ -288,6 +292,10 @@ InitUserAtoms(VOID)
+     AtomDwmCaptionMinimize = IntAddUserPropertyAtom(DWM_PROP_CAPTION_MINIMIZE);
+     AtomDwmCaptionRow = IntAddUserPropertyAtom(DWM_PROP_CAPTION_ROW);
+     AtomDwmCaptionState = IntAddUserPropertyAtom(DWM_PROP_CAPTION_STATE);
++    AtomDwmForceIconic = IntAddUserPropertyAtom(DWM_PROP_FORCE_ICONIC);
++    AtomDwmHasIconicBitmap = IntAddUserPropertyAtom(DWM_PROP_HAS_ICONIC_BITMAP);
++    AtomDwmExcludedFromPeek = IntAddUserPropertyAtom(DWM_PROP_EXCLUDED_FROM_PEEK);
++    AtomDwmTransitionsDisabled = IntAddUserPropertyAtom(DWM_PROP_TRANSITIONS_DISABLED);
+     AtomDwmSheetOfGlass = IntAddUserPropertyAtom(DWM_PROP_SHEET_OF_GLASS);
+     AtomDwmCornerRadius = IntAddUserPropertyAtom(DWM_PROP_CORNER_RADIUS);
+     AtomDwmBackdropGlass = IntAddUserPropertyAtom(DWM_PROP_BACKDROP_GLASS);
+diff --git a/subsystems/win/win32k/user/ntuser/ntuser.h b/subsystems/win/win32k/user/ntuser/ntuser.h
+index f790e0850f1..6f8f0127cb2 100644
+--- a/subsystems/win/win32k/user/ntuser/ntuser.h
++++ b/subsystems/win/win32k/user/ntuser/ntuser.h
+@@ -48,7 +48,7 @@ extern ATOM AtomSnapPlace;
+ extern ATOM AtomDwmDarkMode;
+ extern ATOM AtomDwmSystemBackdropType;
+ extern ATOM AtomDwmUxthemeBackdropType;
+-extern ATOM AtomDwmMicaEffect;
++extern ATOM AtomDwmClientAlpha;
+ extern ATOM AtomDwmBackdropOpacity;
+ extern ATOM AtomDwmBackdropColor;
+ extern ATOM AtomDwmBackdropColorization;
+@@ -66,6 +66,10 @@ extern ATOM AtomDwmCaptionMaximize;
+ extern ATOM AtomDwmCaptionMinimize;
+ extern ATOM AtomDwmCaptionRow;
+ extern ATOM AtomDwmCaptionState;
++extern ATOM AtomDwmForceIconic;
++extern ATOM AtomDwmHasIconicBitmap;
++extern ATOM AtomDwmExcludedFromPeek;
++extern ATOM AtomDwmTransitionsDisabled;
+ extern ATOM AtomDwmSheetOfGlass;
+ extern ATOM AtomDwmCornerRadius;
+ extern ATOM AtomDwmBackdropGlass;
+diff --git a/subsystems/win/win32k/user/ntuser/painting.c b/subsystems/win/win32k/user/ntuser/painting.c
+index baeb9eb7b1a..bd0e438623d 100644
+--- a/subsystems/win/win32k/user/ntuser/painting.c
++++ b/subsystems/win/win32k/user/ntuser/painting.c
+@@ -1349,6 +1349,7 @@ co_IntPrintWindow(
+     BOOL Ret = FALSE;
+     BOOL Redirected = FALSE;
+     BOOL Layered;
++    BOOL Protected;
+     USER_REFERENCE_ENTRY RootRef;
+ 
+     ASSERT(UserIsEnteredExclusive());
+@@ -1388,13 +1389,18 @@ co_IntPrintWindow(
+     if (Redirected && Layered && !IntLayeredMergePrint(pwndRoot))
+         ERR("The picture of layered window %p misses what it painted\n", UserHMGetHandle(pwndRoot));
+ 
+-    if (!NtGdiPatBlt(hdcBlt, 0, 0, cx, cy, BLACKNESS))
++    Protected = pwndRoot != NULL && IntGetWindowDisplayAffinity(pwndRoot) != WDA_NONE;
++    if (Protected && !(nFlags & PW_RENDERFULLCONTENT) && pwndRoot->head.pti->ppi->peProcess != PsGetCurrentProcess())
++    {
++        /* Windows 11 reports success, but another process gets no pixel */
++        Ret = TRUE;
++    }
++    else if (!NtGdiPatBlt(hdcBlt, 0, 0, cx, cy, BLACKNESS))
+     {
+         Ret = FALSE;
+     }
+     /* FIXME: Windows 11 still sends WM_NCPAINT and WM_PAINT to a hidden window before leaving its area black */
+-    else if (!IntIsWindowVisible(pwnd) ||
+-             (pwndRoot != NULL && IntGetWindowDisplayAffinity(pwndRoot) != WDA_NONE))
++    else if (!IntIsWindowVisible(pwnd) || (Protected && (nFlags & PW_RENDERFULLCONTENT)))
+     {
+         Ret = TRUE;
+     }
+diff --git a/subsystems/win/win32k/user/ntuser/prop.c b/subsystems/win/win32k/user/ntuser/prop.c
+index fda42c30e67..b265ce20525 100644
+--- a/subsystems/win/win32k/user/ntuser/prop.c
++++ b/subsystems/win/win32k/user/ntuser/prop.c
+@@ -247,6 +247,11 @@ NtUserRemoveProp(
+     {
+         goto Exit;
+     }
++    if (!IntUipiCanModify(Window))
++    {
++        EngSetLastError(ERROR_ACCESS_DENIED);
++        goto Exit;
++    }
+ 
+     Data = UserRemoveProp(Window, Atom, FALSE);
+     if (Data != NULL && IntCompositionIsFrameAtom(Atom))
+@@ -279,6 +284,12 @@ NtUserSetProp(
+         Ret = FALSE;
+         goto Exit;
+     }
++    if (!IntUipiCanModify(Window))
++    {
++        EngSetLastError(ERROR_ACCESS_DENIED);
++        Ret = FALSE;
++        goto Exit;
++    }
+ 
+     Old = IntCompositionIsFrameAtom(Atom) ? UserGetProp(Window, Atom, FALSE) : Data;
+     Ret = UserSetProp(Window, Atom, Data, FALSE);
+diff --git a/subsystems/win/win32k/user/ntuser/simplecall.c b/subsystems/win/win32k/user/ntuser/simplecall.c
+index 9b6d0068eba..7696252dd05 100644
+--- a/subsystems/win/win32k/user/ntuser/simplecall.c
++++ b/subsystems/win/win32k/user/ntuser/simplecall.c
+@@ -30,6 +30,11 @@ C_ASSERT(DWM_ROUTINE_DCOMP == ONEPARAM_ROUTINE_DWMDCOMP);
+ C_ASSERT(DWM_ROUTINE_CHROME == ONEPARAM_ROUTINE_DWMCHROME);
+ C_ASSERT(DWM_ROUTINE_STRETCHEDOUTPUT == ONEPARAM_ROUTINE_DWMSTRETCHEDOUTPUT);
+ C_ASSERT(DWM_ROUTINE_DIRECTOUTPUT == ONEPARAM_ROUTINE_DWMDIRECTOUTPUT);
++C_ASSERT(DWM_ROUTINE_THUMBNAIL == ONEPARAM_ROUTINE_DWMTHUMBNAIL);
++C_ASSERT(DWM_ROUTINE_ICONIC == ONEPARAM_ROUTINE_DWMICONIC);
++C_ASSERT(DWM_ROUTINE_COLORIZATION == ONEPARAM_ROUTINE_DWMCOLORIZATION);
++C_ASSERT(DWM_ROUTINE_MAGNIFY == ONEPARAM_ROUTINE_DWMMAGNIFY);
++C_ASSERT(DWM_ROUTINE_PROTECTED == ONEPARAM_ROUTINE_DWMPROTECTED);
+ C_ASSERT(DWM_ROUTINE_CLOAK == TWOPARAM_ROUTINE_DWMCLOAK);
+ 
+ BOOL FASTCALL
+@@ -612,6 +617,26 @@ NtUserCallOneParam(
+             Result = (DWORD_PTR)IntCompositionDwmDirectOutput((PVOID)Param);
+             break;
+ 
++        case ONEPARAM_ROUTINE_DWMTHUMBNAIL:
++            Result = (DWORD_PTR)IntThumbnailCall((PVOID)Param);
++            break;
++
++        case ONEPARAM_ROUTINE_DWMICONIC:
++            Result = (DWORD_PTR)IntIconicCall((PVOID)Param);
++            break;
++
++        case ONEPARAM_ROUTINE_DWMMAGNIFY:
++            Result = (DWORD_PTR)IntMagnifyCall((PVOID)Param);
++            break;
++
++        case ONEPARAM_ROUTINE_DWMPROTECTED:
++            Result = (DWORD_PTR)UserCaptureProtectedCall((PVOID)Param);
++            break;
++
++        case ONEPARAM_ROUTINE_DWMCOLORIZATION:
++            Result = (DWORD_PTR)IntColorizationCall((PVOID)Param);
++            break;
++
+         case ONEPARAM_ROUTINE_DWMFLUSH:
+             Result = (DWORD_PTR)IntCompositionDwmFlush();
+             break;
+@@ -665,6 +690,7 @@ NtUserCallOneParam(
+             Result = TRUE;
+             if (pti->rpdesk != IntGetActiveDesktop())
+             {
++                EngSetLastError(ERROR_ACCESS_DENIED);
+                 Result = FALSE;
+                 break;
+             }
+diff --git a/subsystems/win/win32k/user/ntuser/win32.h b/subsystems/win/win32k/user/ntuser/win32.h
+index 265152453d3..1dfa79c4e23 100644
+--- a/subsystems/win/win32k/user/ntuser/win32.h
++++ b/subsystems/win/win32k/user/ntuser/win32.h
+@@ -290,6 +290,7 @@ typedef struct _USER_MSG_FILTER
+ } USER_MSG_FILTER, *PUSER_MSG_FILTER;
+ 
+ ULONG FASTCALL IntGetProcessIntegrity(PEPROCESS Process);
++BOOL FASTCALL IntUipiCanModify(struct _WND *Window);
+ BOOL FASTCALL IntUipiIsAllowed(struct _PROCESSINFO *ppiSender, struct _PROCESSINFO *ppiTarget, struct _WND *Window, UINT Msg);
+ DWORD FASTCALL IntChangeWindowMessageFilter(HWND hwnd, UINT Msg, DWORD Action);
+ VOID FASTCALL IntUipiFreeWindowFilters(struct _WND *Window);
+diff --git a/subsystems/win/win32k/user/ntuser/window.c b/subsystems/win/win32k/user/ntuser/window.c
+index 417e1cc791c..7cdb977845d 100644
+--- a/subsystems/win/win32k/user/ntuser/window.c
++++ b/subsystems/win/win32k/user/ntuser/window.c
+@@ -1298,6 +1298,12 @@ IntSetWindowCloak(
+     _In_opt_ PWND pWnd,
+     _In_ BOOL Cloaked)
+ {
++    USER_REFERENCE_ENTRY Ref;
++    PWND Window, Owner;
++    ULONG Capacity = 0, Count = 0, Index;
++    NTSTATUS Status;
++    HWND *Changed;
++
+     ASSERT(UserIsEnteredExclusive());
+ 
+     if (pWnd == NULL || pWnd->spwndParent == NULL || pWnd->spwndParent != co_GetDesktopWindow(pWnd))
+@@ -1306,7 +1312,38 @@ IntSetWindowCloak(
+         return STATUS_ACCESS_DENIED;
+     if (!Cloaked && pWnd->spwndOwner != NULL && IntIsWindowCloaked(pWnd->spwndOwner))
+         return STATUS_INVALID_PARAMETER;
+-    return IntMarkOwnedCloaked(pWnd, Cloaked);
++    if (!IntIsWindowCloaked(pWnd) == !Cloaked)
++        return IntMarkOwnedCloaked(pWnd, Cloaked);
++
++    for (Window = pWnd->spwndParent->spwndChild; Window != NULL; Window = Window->spwndNext)
++        ++Capacity;
++    Changed = ExAllocatePoolWithTag(PagedPool, Capacity * sizeof(HWND), USERTAG_WINDOWLIST);
++    if (Changed == NULL)
++        return STATUS_NO_MEMORY;
++    Changed[Count++] = UserHMGetHandle(pWnd);
++    for (Window = pWnd->spwndParent->spwndChild; Window != NULL; Window = Window->spwndNext)
++    {
++        for (Owner = Window->spwndOwner; Owner != NULL && Owner != pWnd; Owner = Owner->spwndOwner);
++        if (Owner == NULL || !IntIsWindowCloaked(Window) == !Cloaked)
++            continue;
++        ASSERT(Count < Capacity);
++        Changed[Count++] = UserHMGetHandle(Window);
++    }
++
++    Status = IntMarkOwnedCloaked(pWnd, Cloaked);
++    /* A hook inside the process runs during the call and can change any window */
++    for (Index = 0; Index < Count; ++Index)
++    {
++        Window = ValidateHwndNoErr(Changed[Index]);
++        if (Window == NULL || !IntIsWindowCloaked(Window) != !Cloaked)
++            continue;
++        UserRefObjectCo(Window, &Ref);
++        IntNotifyWinEvent(Cloaked ? EVENT_OBJECT_CLOAKED : EVENT_OBJECT_UNCLOAKED, Window, OBJID_WINDOW, CHILDID_SELF,
++                          WEF_SETBYWNDPTI);
++        UserDerefObjectCo(Window);
++    }
++    ExFreePoolWithTag(Changed, USERTAG_WINDOWLIST);
++    return Status;
+ }
+ 
+ static
+@@ -5497,209 +5534,4 @@ NtUserGetWindowDisplayAffinity(
+     return Ret;
+ }
+ 
+-/* FIXME: WDA_EXCLUDEFROMCAPTURE windows come out black like WDA_MONITOR ones instead of being left out of the capture */
+-/* FIXME: a protected layered window without a picture reads black; Windows 11 shows what lies beneath it */
+-/* FIXME: another process reading a protected window through that window's own DC still gets its content */
+-/* TODO: DXGI desktop duplication, Windows.Graphics.Capture and the AlphaBlend, TransparentBlt and PlgBlt screen reads do not exclude protected windows */
+-/* Another process reading a protected window through a DC of that window gets none of its content (documented-safe:
+-   the window is protected from capture by public APIs); the owning process still reads its own window */
+-static
+-PREGION
+-UserCaptureForeignWindowRegion(
+-    _In_ HDC hdcSrc)
+-{
+-    PREGION prgn = NULL;
+-    PWND pwnd, pwndRoot;
+-    HWND hwnd;
+-
+-    UserEnterShared();
+-    hwnd = IntWindowFromDC(hdcSrc);
+-    pwnd = (hwnd != NULL) ? ValidateHwndNoErr(hwnd) : NULL;
+-    pwndRoot = (pwnd != NULL) ? UserGetAncestor(pwnd, GA_ROOT) : NULL;
+-    if (pwndRoot != NULL && pwndRoot != UserGetInputDesktopWindow() && pwndRoot->head.pti != NULL &&
+-        pwndRoot->head.pti->ppi->peProcess != PsGetCurrentProcess() &&
+-        IntGetWindowDisplayAffinity(pwndRoot) != WDA_NONE)
+-    {
+-        prgn = IntSysCreateRectpRgn(-MAXLONG / 2, -MAXLONG / 2, MAXLONG / 2, MAXLONG / 2);
+-    }
+-    UserLeave();
+-    return prgn;
+-}
+-
+-static
+-PREGION
+-UserCaptureAffinityRegion(
+-    _In_ HDC hdcSrc,
+-    _In_ BOOL ExcludeFromCaptureOnly)
+-{
+-    PREGION prgnExcluded = NULL, prgnVis;
+-    PWND pwndDesktop, pwnd;
+-    PDC pdc;
+-    BOOL Screen;
+-    BOOL Direct;
+-
+-    if (hdcSrc == NULL || ExGetPreviousMode() != UserMode || UserIsEntered() || IntCompositionIsAttachedProcess())
+-        return NULL;
+-
+-    pdc = DC_LockDc(hdcSrc);
+-    if (pdc == NULL)
+-        return NULL;
+-    Screen = pdc->dctype == DCTYPE_DIRECT && pdc->ppdev != NULL &&
+-             pdc->dclevel.pSurface != NULL && pdc->dclevel.pSurface == pdc->ppdev->pSurface;
+-    Direct = (pdc->dctype == DCTYPE_DIRECT);
+-    DC_UnlockDc(pdc);
+-    if (!Screen)
+-        return (Direct && !ExcludeFromCaptureOnly) ? UserCaptureForeignWindowRegion(hdcSrc) : NULL;
+-
+-    UserEnterShared();
+-    pwndDesktop = UserGetInputDesktopWindow();
+-    for (pwnd = pwndDesktop ? pwndDesktop->spwndChild : NULL; pwnd != NULL; pwnd = pwnd->spwndNext)
+-    {
+-        if (IntGetWindowDisplayAffinity(pwnd) == WDA_NONE ||
+-            (ExcludeFromCaptureOnly && IntGetWindowDisplayAffinity(pwnd) != WDA_EXCLUDEFROMCAPTURE))
+-            continue;
+-        prgnVis = VIS_ComputeVisibleRegion(pwnd, FALSE, FALSE, TRUE);
+-        if (prgnVis == NULL)
+-            continue;
+-        if (prgnExcluded == NULL)
+-        {
+-            prgnExcluded = prgnVis;
+-            continue;
+-        }
+-        IntGdiCombineRgn(prgnExcluded, prgnExcluded, prgnVis, RGN_OR);
+-        REGION_Delete(prgnVis);
+-    }
+-    UserLeave();
+-
+-    return prgnExcluded;
+-}
+-
+-PREGION
+-FASTCALL
+-UserCaptureExcludedRegion(
+-    _In_ HDC hdcSrc)
+-{
+-    return UserCaptureAffinityRegion(hdcSrc, FALSE);
+-}
+-
+-/* Screen reads show what lies under a WDA_EXCLUDEFROMCAPTURE window, which only the windows' own backings hold */
+-PREGION
+-FASTCALL
+-UserCaptureExcludeFromCaptureRegion(
+-    _In_ HDC hdcSrc)
+-{
+-    if (!IntCompositionIsEnabled())
+-        return NULL;
+-    return UserCaptureAffinityRegion(hdcSrc, TRUE);
+-}
+-
+-/* Paints the parts of prgnRestore inside the source rectangle from the windows under the excluded ones, bottom up */
+-VOID
+-FASTCALL
+-UserCaptureRestoreExcluded(
+-    _In_ HDC hdcDest,
+-    _In_ const RECTL *prclSource,
+-    _In_ PREGION prgnRestore,
+-    _In_ PUSER_CAPTURE_MAP_RECT MapRect,
+-    _In_ PVOID Context)
+-{
+-    PWND pwndDesktop, pwnd;
+-    RECTL rclWindow, rcl, rclDest;
+-    HDC hdcWindow;
+-    DWORD Affinity;
+-    ULONG Index;
+-
+-    ASSERT(prgnRestore != NULL);
+-    ASSERT(prgnRestore->rdh.nCount == 0 || prgnRestore->Buffer != NULL);
+-    if (UserIsEntered())
+-        return;
+-
+-    UserEnterExclusive();
+-    pwndDesktop = UserGetInputDesktopWindow();
+-    for (pwnd = pwndDesktop ? pwndDesktop->spwndChild : NULL; pwnd != NULL && pwnd->spwndNext != NULL; pwnd = pwnd->spwndNext)
+-        ;
+-
+-    /* FIXME: windows under an excluded one are copied as rectangles, without their window region or DWM effects */
+-    for (; pwnd != NULL; pwnd = pwnd->spwndPrev)
+-    {
+-        /* The compositor's GPU output window carries the composed desktop; it is no part of it */
+-        if (!(pwnd->style & WS_VISIBLE) || (pwnd->style & WS_MINIMIZE) || IntCompositionOwnsWindow(pwnd))
+-            continue;
+-        Affinity = IntGetWindowDisplayAffinity(pwnd);
+-        if (Affinity == WDA_EXCLUDEFROMCAPTURE)
+-            continue;
+-
+-        if (!RECTL_bIntersectRect(&rclWindow, &pwnd->rcWindow, prclSource))
+-            continue;
+-
+-        hdcWindow = NULL;
+-        for (Index = 0; Index < prgnRestore->rdh.nCount; Index++)
+-        {
+-            if (!RECTL_bIntersectRect(&rcl, &prgnRestore->Buffer[Index], &rclWindow))
+-                continue;
+-            if (!MapRect(Context, &rcl, &rclDest))
+-                continue;
+-
+-            if (Affinity == WDA_MONITOR)
+-            {
+-                NtGdiPatBlt(hdcDest, rclDest.left, rclDest.top, rclDest.right - rclDest.left,
+-                            rclDest.bottom - rclDest.top, BLACKNESS);
+-                continue;
+-            }
+-
+-            if (hdcWindow == NULL)
+-                hdcWindow = UserGetDCEx(pwnd, NULL, DCX_CACHE | DCX_WINDOW);
+-            if (hdcWindow == NULL)
+-                break;
+-            NtGdiStretchBlt(hdcDest, rclDest.left, rclDest.top, rclDest.right - rclDest.left, rclDest.bottom - rclDest.top,
+-                            hdcWindow, rcl.left - pwnd->rcWindow.left, rcl.top - pwnd->rcWindow.top,
+-                            rcl.right - rcl.left, rcl.bottom - rcl.top, SRCCOPY, CLR_INVALID);
+-        }
+-        if (hdcWindow != NULL)
+-            UserReleaseDC(pwnd, hdcWindow, FALSE);
+-    }
+-    UserLeave();
+-}
+-
+-/* The pixel at a screen point under a WDA_EXCLUDEFROMCAPTURE window: the topmost window there that is not excluded */
+-COLORREF
+-FASTCALL
+-UserCaptureExcludedPixel(
+-    _In_ LONG x,
+-    _In_ LONG y)
+-{
+-    PWND pwndDesktop, pwnd;
+-    COLORREF Color = RGB(0, 0, 0);
+-    HDC hdcWindow;
+-    DWORD Affinity;
+-
+-    if (UserIsEntered())
+-        return Color;
+-
+-    UserEnterExclusive();
+-    pwndDesktop = UserGetInputDesktopWindow();
+-    for (pwnd = pwndDesktop ? pwndDesktop->spwndChild : NULL; pwnd != NULL; pwnd = pwnd->spwndNext)
+-    {
+-        if (!(pwnd->style & WS_VISIBLE) || (pwnd->style & WS_MINIMIZE) || IntCompositionOwnsWindow(pwnd))
+-            continue;
+-        if (x < pwnd->rcWindow.left || x >= pwnd->rcWindow.right || y < pwnd->rcWindow.top || y >= pwnd->rcWindow.bottom)
+-            continue;
+-        Affinity = IntGetWindowDisplayAffinity(pwnd);
+-        if (Affinity == WDA_EXCLUDEFROMCAPTURE)
+-            continue;
+-        if (Affinity == WDA_MONITOR)
+-            break;
+-
+-        hdcWindow = UserGetDCEx(pwnd, NULL, DCX_CACHE | DCX_WINDOW);
+-        if (hdcWindow != NULL)
+-        {
+-            Color = NtGdiGetPixel(hdcWindow, x - pwnd->rcWindow.left, y - pwnd->rcWindow.top);
+-            UserReleaseDC(pwnd, hdcWindow, FALSE);
+-        }
+-        break;
+-    }
+-    UserLeave();
+-    return Color;
+-}
+-
+ /* EOF */
+diff --git a/subsystems/win/win32k/user/ntuser/window.h b/subsystems/win/win32k/user/ntuser/window.h
+index 172ffae9c08..bb9fd69b2b8 100644
+--- a/subsystems/win/win32k/user/ntuser/window.h
++++ b/subsystems/win/win32k/user/ntuser/window.h
+@@ -11,12 +11,12 @@ VOID FASTCALL DefWndDestroySmallIcon2(PWND pWnd);
+ DWORD FASTCALL IntGetWindowDisplayAffinity(_In_ PWND pWnd);
+ BOOL FASTCALL IntIsWindowCloaked(_In_ PWND pWnd);
+ NTSTATUS FASTCALL IntSetWindowCloak(_In_opt_ PWND pWnd, _In_ BOOL Cloaked);
+-struct _REGION *FASTCALL UserCaptureExcludedRegion(_In_ HDC hdcSrc);
+-struct _REGION *FASTCALL UserCaptureExcludeFromCaptureRegion(_In_ HDC hdcSrc);
+-typedef BOOL (*PUSER_CAPTURE_MAP_RECT)(_In_ PVOID Context, _In_ const RECTL *prclScreen, _Out_ PRECTL prclDest);
+-VOID FASTCALL UserCaptureRestoreExcluded(_In_ HDC hdcDest, _In_ const RECTL *prclSource, _In_ struct _REGION *prgnRestore,
+-                                         _In_ PUSER_CAPTURE_MAP_RECT MapRect, _In_ PVOID Context);
+-COLORREF FASTCALL UserCaptureExcludedPixel(_In_ LONG x, _In_ LONG y);
++BOOL FASTCALL UserCaptureBegin(_In_opt_ HDC hdcSrc, _In_ INT x, _In_ INT y, _In_ INT cx, _In_ INT cy, _Out_ HDC *Picture,
++                               _Outptr_result_maybenull_ struct _REGION **Protected);
++VOID FASTCALL UserCaptureEnd(_In_ HDC Picture);
++NTSTATUS UserCaptureProtectedCall(_In_ PVOID Buffer);
++HDC UserCaptureScreen(_In_ HDC hdcSrc, _In_ INT x, _In_ INT y, _In_ INT cx, _In_ INT cy,
++                      _Outptr_result_maybenull_ struct _REGION **Protected);
+ 
+ #define HAS_DLGFRAME(Style, ExStyle) \
+             (((ExStyle) & WS_EX_DLGMODALFRAME) || \
+diff --git a/subsystems/win/win32k/user/ntuser/winpos.c b/subsystems/win/win32k/user/ntuser/winpos.c
+index c08d417d0a8..912d849b174 100644
+--- a/subsystems/win/win32k/user/ntuser/winpos.c
++++ b/subsystems/win/win32k/user/ntuser/winpos.c
+@@ -1074,8 +1074,9 @@ UserHasWindowEdge(DWORD Style, DWORD ExStyle)
+       return TRUE;
+    if (ExStyle & WS_EX_DLGMODALFRAME)
+       return TRUE;
++   /* Creating a window gives it both edges when it is neither a popup nor a child */
+    if (ExStyle & WS_EX_STATICEDGE)
+-      return FALSE;
++      return (ExStyle & WS_EX_WINDOWEDGE) != 0;
+    if (Style & WS_THICKFRAME)
+       return TRUE;
+    Style &= WS_CAPTION;
+diff --git a/subsystems/win/win32k/user/ntuser/winsta.c b/subsystems/win/win32k/user/ntuser/winsta.c
+index 583f9337688..32b4fc6ead4 100644
+--- a/subsystems/win/win32k/user/ntuser/winsta.c
++++ b/subsystems/win/win32k/user/ntuser/winsta.c
+@@ -1621,6 +1621,7 @@ NtUserGetObjectInformation(
+     POBJECT_HEADER_NAME_INFO NameInfo;
+     OBJECT_HANDLE_INFORMATION HandleInfo;
+     USEROBJECTFLAGS ObjectFlags;
++    BOOL ReceivesInput;
+     PUNICODE_STRING pStrNameU = NULL;
+     PVOID pvData = NULL;
+     SIZE_T nDataSize = 0;
+@@ -1758,6 +1759,18 @@ NtUserGetObjectInformation(
+             ERR("UOI_USER_SID unimplemented!\n");
+             break;
+ 
++        case UOI_IO:
++            if (DesktopObject == NULL)
++            {
++                Status = STATUS_INVALID_DEVICE_REQUEST;
++                break;
++            }
++            ReceivesInput = DesktopObject == IntGetActiveDesktop();
++            pvData = &ReceivesInput;
++            nDataSize = sizeof(ReceivesInput);
++            Status = STATUS_SUCCESS;
++            break;
++
+         default:
+             Status = STATUS_INVALID_PARAMETER;
+             break;
+diff --git a/subsystems/win/win32k/user/user32/windows/nonclient.c b/subsystems/win/win32k/user/user32/windows/nonclient.c
+index 332a182033b..1de3b8b8184 100644
+--- a/subsystems/win/win32k/user/user32/windows/nonclient.c
++++ b/subsystems/win/win32k/user/user32/windows/nonclient.c
+@@ -39,8 +39,9 @@ UserHasWindowEdge(DWORD Style, DWORD ExStyle)
+       return TRUE;
+    if (ExStyle & WS_EX_DLGMODALFRAME)
+       return TRUE;
++   /* Creating a window gives it both edges when it is neither a popup nor a child */
+    if (ExStyle & WS_EX_STATICEDGE)
+-      return FALSE;
++      return (ExStyle & WS_EX_WINDOWEDGE) != 0;
+    if (Style & WS_THICKFRAME)
+       return TRUE;
+    Style &= WS_CAPTION;
+@@ -108,7 +109,7 @@ RealAdjustWindowRectEx(LPRECT lpRect,
+       else
+          lpRect->top -= GetSystemMetrics(SM_CYCAPTION);
+    }
+-   UserGetWindowBorders(dwStyle & ~WS_MINIMIZE, dwExStyle, &BorderSize, TRUE);
++   UserGetWindowBorders(dwStyle & ~WS_MINIMIZE, dwExStyle & ~WS_EX_WINDOWEDGE, &BorderSize, TRUE);
+    InflateRect(
+       lpRect,
+       BorderSize.cx,
